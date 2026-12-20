@@ -1,0 +1,101 @@
+---
+- name: Setup and Harden MongoDB Server
+  hosts: db
+  become: yes
+  vars:
+    mongo_app_user: "traveluser"
+    mongo_app_pass: "TravelPass123"
+    mongo_db_name: "travelmemory"
+
+  tasks:
+    - name: Install prerequisite packages
+      apt:
+        name: [gnupg, curl, python3-pip, ufw]
+        state: present
+        update_cache: yes
+
+    - name: Add MongoDB 7.0 GPG key
+      shell: curl -fsSL https://www.mongodb.org/static/pgp/server-7.0.asc| gpg --dearmor -o /usr/share/keyrings/mongodb-server-7.0.gpg --yes
+      args:
+        creates: /usr/share/keyrings/mongodb-server-7.0.gpg
+
+    - name: Add MongoDB 7.0 repository
+      apt_repository:
+        repo: "deb [ arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-7.0.gpg ] https://repo.mongodb.org/apt/ubuntu jammy/mongodb-org/7.0 multiverse"
+        state: present
+        filename: mongodb-org-7.0
+
+    - name: Install MongoDB
+      apt:
+        name: mongodb-org
+        state: present
+        update_cache: yes
+
+    - name: Configure MongoDB bindIp to allow private VPC connections
+      lineinfile:
+        path: /etc/mongod.conf
+        regexp: '^\s*bindIp:'
+        line: '  bindIp: 0.0.0.0'
+
+    - name: Start and enable mongod
+      service:
+        name: mongod
+        state: started
+        enabled: yes
+
+    - name: Wait for MongoDB port 27017
+      wait_for:
+        port: 27017
+        delay: 3
+
+    - name: Create MongoDB application user
+      command: >
+        mongosh {{ mongo_db_name }} --eval
+        'if (!db.getUser("{{ mongo_app_user }}")) {
+          db.createUser({
+            user: "{{ mongo_app_user }}",
+            pwd: "{{ mongo_app_pass }}",
+            roles: [{ role: "readWrite", db: "{{ mongo_db_name }}" }]
+          })
+        }'
+
+    - name: Enable MongoDB Authorization
+      blockinfile:
+        path: /etc/mongod.conf
+        block: |
+          security:
+            authorization: enabled
+      notify: Restart MongoDB
+
+    - name: Harden SSH (Disable Root Login & Password Auth)
+      lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: "{{ item.regexp }}"
+        line: "{{ item.line }}"
+      loop:
+        - { regexp: '^#?PermitRootLogin', line: 'PermitRootLogin no' }
+        - { regexp: '^#?PasswordAuthentication', line: 'PasswordAuthentication no' }
+      notify: Restart SSH
+
+    - name: Configure UFW Firewall on DB Server
+      ufw:
+        rule: allow
+        port: "{{ item }}"
+        proto: tcp
+      loop: ['22', '27017']
+
+    - name: Enable UFW
+      ufw:
+        state: enabled
+        policy: deny
+
+  handlers:
+    - name: Restart MongoDB
+      service:
+        name: mongod
+        state: restarted
+
+    - name: Restart SSH
+      service:
+        name: ssh
+        state: restarted

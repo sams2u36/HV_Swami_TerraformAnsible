@@ -1,0 +1,101 @@
+---
+- name: Deploy MERN Application on Web Server
+  hosts: web
+  become: yes
+  vars:
+    repo_url: "https://github.com/UnpredictablePrashant/TravelMemory.git"
+    app_dir: "/opt/TravelMemory"
+    mongo_uri: "mongodb://traveluser:TravelPass123@{{ db_private_ip }}:27017/travelmemory?authSource=travelmemory"
+
+  tasks:
+    - name: Install prerequisites and UFW
+      apt:
+        name: [curl, git, ufw]
+        state: present
+        update_cache: yes
+
+    - name: Add NodeSource Node.js 20.x repository
+      shell: curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+      args:
+        creates: /etc/apt/sources.list.d/nodesource.list
+
+    - name: Install Node.js and NPM
+      apt:
+        name: nodejs
+        state: present
+        update_cache: yes
+
+    - name: Install PM2 globally to run Node/React services
+      npm:
+        name: pm2
+        global: yes
+
+    - name: Clone TravelMemory repository
+      git:
+        repo: "{{ repo_url }}"
+        dest: "{{ app_dir }}"
+        version: main
+        force: yes
+
+    - name: Configure Backend .env file
+      copy:
+        dest: "{{ app_dir }}/backend/.env"
+        content: |
+          PORT=3001
+          MONGO_URI={{ mongo_uri }}
+          CORS_ORIGIN=http://{{ web_public_ip }}:3000
+
+    - name: Install Backend dependencies
+      npm:
+        path: "{{ app_dir }}/backend"
+
+    - name: Configure Frontend .env file
+      copy:
+        dest: "{{ app_dir }}/frontend/.env"
+        content: |
+          REACT_APP_BACKEND_URL=http://{{ web_public_ip }}:3001
+
+    - name: Install Frontend dependencies
+      npm:
+        path: "{{ app_dir }}/frontend"
+
+    - name: Start Backend with PM2
+      shell: pm2 delete travel-backend || true && pm2 start npm --name "travel-backend" -- start
+      args:
+        chdir: "{{ app_dir }}/backend"
+
+    - name: Start Frontend with PM2
+      shell: pm2 delete travel-frontend || true && HOST=0.0.0.0 PORT=3000 pm2 start npm --name "travel-frontend" -- start
+      args:
+        chdir: "{{ app_dir }}/frontend"
+
+    - name: Save PM2 process list
+      shell: pm2 save
+
+    - name: Harden SSH (Disable Root Login & Password Auth)
+      lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: "{{ item.regexp }}"
+        line: "{{ item.line }}"
+      loop:
+        - { regexp: '^#?PermitRootLogin', line: 'PermitRootLogin no' }
+        - { regexp: '^#?PasswordAuthentication', line: 'PasswordAuthentication no' }
+      notify: Restart SSH
+
+    - name: Configure UFW Firewall on Web Server
+      ufw:
+        rule: allow
+        port: "{{ item }}"
+        proto: tcp
+      loop: ['22', '80', '3000', '3001']
+
+    - name: Enable UFW
+      ufw:
+        state: enabled
+        policy: deny
+
+  handlers:
+    - name: Restart SSH
+      service:
+        name: ssh
+        state: restarted

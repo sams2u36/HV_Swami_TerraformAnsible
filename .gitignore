@@ -1,0 +1,7 @@
+*.pdf
+
+# terraform state files
+
+terraform/.terraform/
+terraform/.terraform.lock.hcl
+terraform/terraform.tfstate
